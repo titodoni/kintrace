@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import cors from 'cors';
 import express from 'express';
 import { DATAPACKS, ROLES, ROLE_DATAPACK_ALLOWLIST, type HealthResponse, type Role, type RoleAccess } from '@kintrace/shared';
-import { LlmTimeoutError, RateLimitError, runHarness } from './harness.js';
+import { PartialRunError, runHarness } from './harness.js';
 import { getQueryAuditLog, addMemory } from './mekoClient.js';
 import { mockAddLog, mockAuditLog } from './mockEngine.js';
 import { loadState } from './state.js';
@@ -44,24 +44,27 @@ app.post('/api/chat', async (req, res) => {
   try {
     res.json({ ...(await runHarness(role, message)), mockMode: isMockMode() });
   } catch (e) {
-    if (e instanceof LlmTimeoutError) res.status(504).json({ error: e.message });
-    else if (e instanceof RateLimitError) res.status(429).json({ error: e.message });
-    else res.status(500).json({ error: e instanceof Error ? e.message : 'Internal error' });
+    if (e instanceof PartialRunError) {
+      const code = e.kind === 'rate_limit' ? 429 : e.kind === 'timeout' ? 504 : 502;
+      res.status(code).json({ error: e.message, runId: e.runId, role, traces: e.traces, mockMode: isMockMode() });
+    } else {
+      res.status(500).json({ error: e instanceof Error ? e.message : 'Internal error', traces: [] });
+    }
   }
 });
-
 app.post('/api/logs', async (req, res) => {
-  const { role, entry, category } = req.body ?? {};
+  const { role, entry, category, datapack } = req.body ?? {};
   if (!isRole(role) || typeof entry !== 'string' || !entry.trim()) {
     res.status(400).json({ error: 'Body must be { role, entry, category? }' });
     return;
   }
+  const dp = typeof datapack === 'string' && datapack ? datapack : 'daily-care-logs';
   const cat = typeof category === 'string' && category ? category : 'care-log';
   const runId = randomUUID();
   try {
     const r = isMockMode()
-      ? mockAddLog(role, 'daily-care-logs', entry, cat, runId)
-      : await addMemory(role, 'daily-care-logs', entry, { category: cat, author: role }, runId);
+      ? mockAddLog(role, dp, entry, cat, runId)
+      : await addMemory(role, dp, entry, { category: cat, author: role }, runId);
     if (r.blocked) res.status(403).json({ ok: false, reason: r.reason, trace: r.trace });
     else res.json({ ok: true, trace: r.trace });
   } catch (e) {

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { ROLE_DATAPACK_ALLOWLIST, type GovernanceTraceEvent, type Role } from '@kintrace/shared';
 import { SEED_MEMORIES } from '../../../data/seed-memories';
 import { validateAccess } from './governance.js';
-import { blockedTrace, recordTrace } from './traces.js';
+import { blockedTrace, buildTrace, recordTrace } from './traces.js';
 
 /** Fully offline stand-in for the LLM + Meko. Same gate, same trace and response shapes as live mode. */
 
@@ -54,7 +54,8 @@ export function mockAuditLog(role: Role, datapack: string, runId = 'audit-view')
   if (!verdict.allowed) {
     return { blocked: true as const, reason: verdict.reason, trace: blockedTrace(role, datapack, 'selflearning_query_log', verdict.reason, runId) };
   }
-  const trace = recordTrace({
+  // Not added to the audit feed: it should show patient-data reads and writes, plus any BLOCKED attempt.
+  const trace = buildTrace({
     runId, role, requestedDatapack: datapack, decision: 'ALLOWED', reason: verdict.reason, tool: 'selflearning_query_log',
     latencyMs: 70, mock: true,
   });

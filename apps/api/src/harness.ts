@@ -14,12 +14,19 @@ export interface HarnessResult {
 
 const MAX_TURNS = 4;
 const RETRY_DELAY_MS = 2000;
-const LLM_TIMEOUT_MS = 30_000;
+const LLM_TIMEOUT_MS = 50_000;
 const DEMO_NOW = 'Day 4 (2026-12-04), morning shift';
 
 export class LlmTimeoutError extends Error {
   constructor() {
-    super('The AI service took too long to respond (30s). Please try again.');
+    super('The AI service took too long to respond (50s). Please try again.');
+  }
+}
+
+/** An LLM failure mid-run. Carries the traces collected so far so callers never lose the audit view. */
+export class PartialRunError extends Error {
+  constructor(public kind: 'rate_limit' | 'timeout' | 'error', message: string, public runId: string, public traces: GovernanceTraceEvent[]) {
+    super(message);
   }
 }
 
@@ -35,6 +42,7 @@ const COMMON = [
   'Synthetic data only. Not for clinical use. Say so when giving medical-looking advice.',
   'Use the tools to look things up and never invent patient facts. Search each datapack that is relevant to the question.',
   'If a tool returns blocked/ACCESS_DENIED, tell the user plainly that their role cannot access that information. Do not try to work around it or guess the content.',
+  'Search each allowed datapack at most once per user question; do not repeat identical searches.',
   'Keep answers short and concrete.',
 ];
 
@@ -141,7 +149,13 @@ export async function runHarness(role: Role, message: string): Promise<HarnessRe
   const contents: Content[] = [{ role: 'user', parts: [{ text: message }] }];
 
   for (let turn = 0; turn < MAX_TURNS; turn++) {
-    const res = await generate(ai, contents, role);
+    let res;
+    try {
+      res = await generate(ai, contents, role);
+    } catch (e) {
+      const kind = e instanceof RateLimitError ? 'rate_limit' : e instanceof LlmTimeoutError ? 'timeout' : 'error';
+      throw new PartialRunError(kind, e instanceof Error ? e.message : 'AI call failed', runId, traces);
+    }
     const calls = res.functionCalls ?? [];
     if (!calls.length) return { runId, role, reply: res.text ?? '', traces };
 

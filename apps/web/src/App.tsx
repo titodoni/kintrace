@@ -1,75 +1,71 @@
-import { useEffect, useState } from 'react';
-import type { HealthResponse, Role, RoleAccess } from '@kintrace/shared';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { GovernanceTraceEvent, HealthResponse, Role, RoleAccess } from '@kintrace/shared';
+import { getHealth, getRoles, getTraces } from './api';
+import Header from './components/Header';
+import Inspector from './components/Inspector';
+import Workspace, { type Msg } from './components/Workspace';
 
-const LABELS: Record<Role, string> = {
-  caregiver: 'Caregiver',
-  pharmacist: 'Pharmacist',
-  clinical: 'Clinical',
-  billing: 'Billing',
-};
+const EMPTY: Record<Role, Msg[]> = { caregiver: [], pharmacist: [], clinical: [], billing: [] };
 
 export default function App() {
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [roles, setRoles] = useState<RoleAccess[]>([]);
   const [role, setRole] = useState<Role>('caregiver');
+  const [threads, setThreads] = useState(EMPTY);
+  const [traces, setTraces] = useState<GovernanceTraceEvent[]>([]);
+  const [clearedAt, setClearedAt] = useState<string | null>(null);
+  const [refreshKey, setRefreshKey] = useState(0);
+  const clearedRef = useRef<string | null>(null);
+  clearedRef.current = clearedAt;
 
-  useEffect(() => {
-    fetch('/api/health').then((r) => r.json()).then(setHealth).catch(() => setHealth(null));
-    fetch('/api/roles').then((r) => r.json()).then((d: { roles: RoleAccess[] }) => setRoles(d.roles)).catch(() => setRoles([]));
+  const refresh = useCallback(async () => {
+    try {
+      const all = await getTraces();
+      // keep any events we already hold that the server list lacks (e.g. partial runs), newest first
+      setTraces((prev) => {
+        const byId = new Map<string, GovernanceTraceEvent>();
+        for (const t of [...prev, ...all]) byId.set(t.id, t);
+        return [...byId.values()].sort((a, b) => b.timestamp.localeCompare(a.timestamp)).slice(0, 100);
+      });
+    } catch { /* API offline: health pill shows it */ }
   }, []);
 
-  const current = roles.find((r) => r.role === role);
+  useEffect(() => {
+    getHealth().then(setHealth).catch(() => setHealth(null));
+    getRoles().then(setRoles).catch(() => setRoles([]));
+    void refresh();
+    const t = setInterval(() => { void refresh(); getHealth().then(setHealth).catch(() => setHealth(null)); }, 1500);
+    return () => clearInterval(t);
+  }, [refresh]);
+
+  const addTraces = useCallback((incoming: GovernanceTraceEvent[]) => {
+    setTraces((prev) => {
+      const byId = new Map<string, GovernanceTraceEvent>();
+      for (const t of [...incoming, ...prev]) byId.set(t.id, t);
+      return [...byId.values()].sort((a, b) => b.timestamp.localeCompare(a.timestamp)).slice(0, 100);
+    });
+    void refresh();
+  }, [refresh]);
+
+  const visible = clearedAt ? traces.filter((t) => t.timestamp > clearedAt) : traces;
 
   return (
-    <div className="flex h-screen flex-col bg-slate-50 text-slate-900">
-      <header className="flex items-center justify-between border-b bg-white px-4 py-3">
-        <h1 className="text-lg font-bold">KinTrace</h1>
-        <nav className="flex gap-2">
-          {(Object.keys(LABELS) as Role[]).map((r) => (
-            <button
-              key={r}
-              onClick={() => setRole(r)}
-              className={`rounded px-3 py-1 text-sm ${r === role ? 'bg-teal-600 text-white' : 'bg-slate-200 hover:bg-slate-300'}`}
-            >
-              {LABELS[r]}
-            </button>
-          ))}
-        </nav>
-        {health ? (
-          <span className="rounded-full bg-green-100 px-3 py-1 text-xs font-medium text-green-700">
-            API Connected{health.mockMode ? ' (mock)' : ''}
-          </span>
-        ) : (
-          <span className="rounded-full bg-red-100 px-3 py-1 text-xs font-medium text-red-700">API Offline</span>
-        )}
-      </header>
-
-      <main className="grid flex-1 grid-cols-2 overflow-hidden">
-        <section className="border-r p-4">
-          <h2 className="mb-2 font-semibold">Chat</h2>
-          <p className="text-sm text-slate-500">Chat placeholder for {LABELS[role]}.</p>
+    <div className="flex h-screen flex-col bg-slate-100 text-slate-900">
+      <Header role={role} onRole={setRole} health={health} access={roles.find((r) => r.role === role)} />
+      <main className="grid min-h-0 flex-1 grid-cols-[55fr_45fr] gap-3 p-3">
+        <section className="min-h-0 overflow-hidden rounded-2xl border border-slate-200 bg-slate-50 shadow-sm">
+          <Workspace role={role} threads={threads} setThreads={(fn) => setThreads(fn)} onTraces={addTraces} />
         </section>
-        <section className="overflow-auto p-4">
-          <h2 className="mb-2 font-semibold">Governance / Trace Inspector</h2>
-          {current ? (
-            <div className="space-y-3 text-sm">
-              <div>
-                <h3 className="font-medium text-green-700">Allowed datapacks</h3>
-                <ul className="list-disc pl-5">{current.allowed.map((d) => <li key={d}>{d}</li>)}</ul>
-              </div>
-              <div>
-                <h3 className="font-medium text-red-700">Blocked datapacks</h3>
-                <ul className="list-disc pl-5">{current.blocked.map((d) => <li key={d}>{d}</li>)}</ul>
-              </div>
-            </div>
-          ) : (
-            <p className="text-sm text-slate-500">Loading roles…</p>
-          )}
+        <section className="min-h-0 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+          <Inspector
+            traces={visible} role={role} refreshKey={refreshKey}
+            onRefresh={() => { setClearedAt(null); void refresh(); setRefreshKey((k) => k + 1); }}
+            onClear={() => setClearedAt(new Date().toISOString())}
+          />
         </section>
       </main>
-
-      <footer className="border-t bg-white px-4 py-2 text-center text-xs text-slate-400">
-        Synthetic data only — not for clinical use
+      <footer className="border-t border-slate-200 bg-white px-6 py-1.5 text-center text-xs text-slate-500">
+        KinTrace • ContextCon Theme 6 • Synthetic data only — not for clinical use.
       </footer>
     </div>
   );

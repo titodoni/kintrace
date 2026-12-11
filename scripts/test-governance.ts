@@ -103,6 +103,7 @@ async function main() {
 
   // Audit feed: every BLOCKED/ALLOWED event above should be visible, newest first, and filterable by role.
   console.log('\nAudit feed (/api/traces)');
+  await fetch(`${BASE}/api/traces/meko?role=clinical`); // Meko query log view must not add ALLOWED events to the feed
   const all = ((await fetch(`${BASE}/api/traces`).then((r) => r.json())) as { traces: GovernanceTraceEvent[] }).traces;
   const billing = ((await fetch(`${BASE}/api/traces?role=billing`).then((r) => r.json())) as { traces: GovernanceTraceEvent[] }).traces;
   const newestFirst = all.every((t, i) => i === 0 || all[i - 1]!.timestamp >= t.timestamp);
@@ -111,6 +112,7 @@ async function main() {
     ['newest first', newestFirst],
     ['?role=billing filter only returns billing', billing.length > 0 && billing.every((t) => t.role === 'billing')],
     ['buffer capped at 100', all.length <= 100],
+    ['query-log views add no ALLOWED selflearning_query_log events', !all.some((t) => t.tool === 'selflearning_query_log' && t.decision === 'ALLOWED')],
   ];
   for (const [name, ok] of auditChecks) { console.log(`  ${ok ? 'PASS' : 'FAIL'}  ${name}`); if (!ok) failed++; }
 

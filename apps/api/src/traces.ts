@@ -6,14 +6,21 @@ const buffer: GovernanceTraceEvent[] = []; // oldest first, in memory only
 
 export const isMockMode = () => process.env.MOCK_MODE !== 'false';
 
-export function recordTrace(e: Omit<GovernanceTraceEvent, 'id' | 'timestamp' | 'allowed' | 'mock'> & { mock?: boolean }): GovernanceTraceEvent {
-  const event: GovernanceTraceEvent = {
+type TraceInput = Omit<GovernanceTraceEvent, 'id' | 'timestamp' | 'allowed' | 'mock'> & { mock?: boolean };
+
+/** Builds an event without adding it to the audit buffer. */
+export function buildTrace(e: TraceInput): GovernanceTraceEvent {
+  return {
     ...e,
     id: randomUUID(),
     timestamp: new Date().toISOString(),
     allowed: e.decision === 'ALLOWED',
     mock: e.mock ?? isMockMode(),
   };
+}
+
+export function recordTrace(e: TraceInput): GovernanceTraceEvent {
+  const event = buildTrace(e);
   buffer.push(event);
   if (buffer.length > MAX_EVENTS) buffer.shift();
   return event;

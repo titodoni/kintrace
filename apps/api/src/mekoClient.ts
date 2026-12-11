@@ -3,7 +3,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { validateAccess } from './governance.js';
 import { getDatapackRef } from './state.js';
-import { blockedTrace, recordTrace } from './traces.js';
+import { blockedTrace, buildTrace, recordTrace } from './traces.js';
 import type { Datapack } from '@kintrace/shared';
 
 export type Blocked = { blocked: true; reason: string; trace: GovernanceTraceEvent };
@@ -46,12 +46,13 @@ async function callMeko(name: string, args: Record<string, unknown>): Promise<st
 }
 
 /** Text-bearing fields seen across Meko's memory, knowledge-base and conversation results. */
-const TEXT_FIELDS = ['memory', 'text', 'content', 'chunk', 'snippet', 'document', 'answer', 'output', 'input'] as const;
-const BUCKETS = ['memory', 'knowledge_base', 'conversation'] as const;
+const TEXT_FIELDS = ['memory', 'text', 'content', 'chunk', 'chunk_text', 'snippet', 'document', 'data', 'answer', 'output', 'input'] as const;
+const BUCKETS = ['results', 'memory', 'knowledge_base', 'conversation', 'promoted_memories'] as const;
 
 /**
- * context_search returns separate memory / knowledge_base / conversation buckets (promoted memories sit in
- * knowledge_base). Walk every bucket, plus any other shape, and pull out snippets and ids.
+ * context_search returns { results: { memory, knowledge_base, conversation } }. Live check: promoted memories are
+ * NOT returned by context_search, so searchDatapack appends them (from memory_get_all) as `promoted_memories`.
+ * Walk every bucket, plus any other shape, and pull out snippets and ids.
  */
 export function summarize(text: string): { snippets: string[]; mekoIds: string[] } {
   const snippets: string[] = [];
@@ -83,6 +84,7 @@ export function summarize(text: string): { snippets: string[]; mekoIds: string[]
 async function governed<T extends object>(
   role: Role, datapackKey: string, tool: TraceTool, runId: string, query: string | undefined,
   exec: (dp: Datapack) => Promise<{ text: string; extra: T }>,
+  recordAllowed = true, // false: ALLOWED events are not added to the audit feed (BLOCKED always are)
 ): Promise<Blocked | Allowed<T & { text: string }>> {
   const verdict = validateAccess(role, datapackKey);
   if (!verdict.allowed) {
@@ -92,25 +94,39 @@ async function governed<T extends object>(
   try {
     const { text, extra } = await exec(datapackKey as Datapack);
     const { snippets, mekoIds } = summarize(text);
-    const trace = recordTrace({
+    const trace = (recordAllowed ? recordTrace : buildTrace)({
       runId, role, requestedDatapack: datapackKey, decision: 'ALLOWED', reason: verdict.reason, tool, query,
       latencyMs: Date.now() - started, snippets, mekoIds, mock: false,
     });
     return { blocked: false, trace, text, ...extra };
   } catch (e) {
-    recordTrace({
-      runId, role, requestedDatapack: datapackKey, decision: 'ALLOWED', reason: verdict.reason, tool, query,
-      latencyMs: Date.now() - started, error: e instanceof Error ? e.message : String(e), mock: false,
-    });
+    if (recordAllowed) {
+      recordTrace({
+        runId, role, requestedDatapack: datapackKey, decision: 'ALLOWED', reason: verdict.reason, tool, query,
+        latencyMs: Date.now() - started, error: e instanceof Error ? e.message : String(e), mock: false,
+      });
+    }
     throw e;
   }
 }
 
 export const searchDatapack = (role: Role, datapackKey: string, query: string, runId: string) =>
-  governed(role, datapackKey, 'context_search', runId, query, async (dp) => ({
-    text: await callMeko('context_search', { query, prompt: query, ...getDatapackRef(dp), agent_id: `${role}-agent`, limit: 6 }),
-    extra: {},
-  }));
+  governed(role, datapackKey, 'context_search', runId, query, async (dp) => {
+    const ref = getDatapackRef(dp);
+    const agent_id = `${role}-agent`;
+    const [search, promoted] = await Promise.all([
+      callMeko('context_search', { query, prompt: query, ...ref, agent_id, limit: 6 }),
+      // Promoted memories live in the KB promoted collection and do not surface in context_search. Listing is not a search.
+      callMeko('memory_get_all', { ...ref, agent_id, promoted: true, page_size: 20 }).catch(() => ''),
+    ]);
+    let merged: unknown = search;
+    try {
+      const j = JSON.parse(search);
+      const pm = promoted ? (JSON.parse(promoted) as { promoted_memories?: unknown[] }).promoted_memories : undefined;
+      merged = pm?.length ? { ...j, promoted_memories: pm } : j;
+    } catch { /* keep raw text */ }
+    return { text: typeof merged === 'string' ? merged : JSON.stringify(merged), extra: {} };
+  });
 
 export const addMemory = (role: Role, datapackKey: string, text: string, metadata: Record<string, unknown>, runId: string) =>
   governed(role, datapackKey, 'memory_add', runId, text, async (dp) => ({
@@ -126,4 +142,4 @@ export const getQueryAuditLog = (role: Role, datapackKey: string, runId = 'audit
   governed(role, datapackKey, 'selflearning_query_log', runId, undefined, async (dp) => ({
     text: await callMeko('selflearning_query_log', { ...getDatapackRef(dp), band: 'all', last: '7d' }),
     extra: {},
-  }));
+  }), false);
