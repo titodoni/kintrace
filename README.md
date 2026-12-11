@@ -1,7 +1,5 @@
 # KinTrace
 
-**Live Demo URL:** _TODO: add before submission_
-**Demo Video URL:** _TODO: add before submission_
 
 *Governed home-care context for families, caregivers, pharmacists, and doctors, with a full Meko audit trail.*
 
