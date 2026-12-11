@@ -4,3 +4,4 @@ dist
 *.tsbuildinfo
 meko-token*.txt
 .meko-token.json
+.kintrace-state.json
