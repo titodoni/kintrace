@@ -11,15 +11,27 @@ export const ROLE_DATAPACK_ALLOWLIST: Readonly<Record<Role, readonly Datapack[]>
   billing: ['billing-admin'],
 };
 
+export type TraceDecision = 'ALLOWED' | 'BLOCKED';
+export type TraceTool = 'context_search' | 'memory_add' | 'selflearning_query_log';
+
 export interface GovernanceTraceEvent {
   id: string;
+  runId: string;
   timestamp: string; // ISO 8601
   role: Role;
-  requestedDatapack: Datapack;
+  /** Raw datapack name as requested (may be invalid when the model or user supplied garbage). */
+  requestedDatapack: string;
+  decision: TraceDecision;
   allowed: boolean;
   reason: string;
+  tool: TraceTool;
   query?: string;
-  mekoTraceId?: string;
+  /** Present on ALLOWED events. */
+  latencyMs?: number;
+  snippets?: string[];
+  mekoIds?: string[];
+  error?: string;
+  mock: boolean;
 }
 
 export interface RoleAccess {
@@ -33,4 +45,6 @@ export interface HealthResponse {
   app: 'KinTrace';
   mockMode: boolean;
   mekoConfigured: boolean;
+  stateLoaded: boolean;
+  llmConfigured: boolean;
 }

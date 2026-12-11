@@ -10,6 +10,7 @@
     "typecheck": "tsc -p packages/shared --noEmit && tsc -p apps/api --noEmit && tsc -p apps/web --noEmit && tsc -p scripts --noEmit",
     "seed:dry": "tsx --env-file-if-exists=.env scripts/seed-pak-budi.ts --dry-run",
     "seed": "tsx --env-file-if-exists=.env scripts/seed-pak-budi.ts",
+    "test:governance": "tsx scripts/test-governance.ts",
     "test:mcp": "tsx --env-file-if-exists=.env scripts/test-mcp.ts"
   },
   "devDependencies": {
