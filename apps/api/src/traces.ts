@@ -34,3 +34,9 @@ export function listTraces(role?: Role): GovernanceTraceEvent[] {
 export function blockedTrace(role: Role, requestedDatapack: string, tool: TraceTool, reason: string, runId: string, query?: string) {
   return recordTrace({ runId, role, requestedDatapack, decision: 'BLOCKED', reason, tool, query });
 }
+
+export function clearTraces(): number {
+  const n = buffer.length;
+  buffer.length = 0;
+  return n;
+}

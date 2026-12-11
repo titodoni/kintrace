@@ -40,3 +40,5 @@ export async function postLog(role: Role, entry: string, category: string, datap
     return { ok: false, status: 0, error: e instanceof Error ? e.message : 'Network error' };
   }
 }
+
+export const clearTraces = (): Promise<unknown> => fetch('/api/traces/clear', { method: 'POST' }).then((r) => r.json());

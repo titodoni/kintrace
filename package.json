@@ -3,21 +3,29 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "workspaces": ["packages/*", "apps/*"],
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
   "scripts": {
     "dev": "concurrently -n api,web -c blue,green \"npm run dev -w @kintrace/api\" \"npm run dev -w @kintrace/web\"",
-    "build": "npm run build -w @kintrace/web",
+    "build": "npm run build -w @kintrace/web && npm run build -w @kintrace/api",
     "typecheck": "tsc -p packages/shared --noEmit && tsc -p apps/api --noEmit && tsc -p apps/web --noEmit && tsc -p scripts --noEmit",
     "seed:dry": "tsx --env-file-if-exists=.env scripts/seed-pak-budi.ts --dry-run",
     "seed": "tsx --env-file-if-exists=.env scripts/seed-pak-budi.ts",
     "test:governance": "tsx scripts/test-governance.ts",
-    "test:mcp": "tsx --env-file-if-exists=.env scripts/test-mcp.ts"
+    "test:mcp": "tsx --env-file-if-exists=.env scripts/test-mcp.ts",
+    "start": "node apps/api/dist/index.js"
   },
   "devDependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.0",
     "@types/node": "^22.10.0",
     "concurrently": "^9.1.0",
+    "esbuild": "^0.25.12",
     "tsx": "^4.19.0",
-    "typescript": "^5.7.0",
-    "@modelcontextprotocol/sdk": "^1.12.0"
+    "typescript": "^5.7.0"
+  },
+  "engines": {
+    "node": ">=20"
   }
 }

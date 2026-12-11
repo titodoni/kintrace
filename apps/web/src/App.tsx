@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { GovernanceTraceEvent, HealthResponse, Role, RoleAccess } from '@kintrace/shared';
-import { getHealth, getRoles, getTraces } from './api';
+import { clearTraces, getHealth, getRoles, getTraces } from './api';
 import Header from './components/Header';
 import Inspector from './components/Inspector';
 import Workspace, { type Msg } from './components/Workspace';
@@ -60,7 +60,7 @@ export default function App() {
           <Inspector
             traces={visible} role={role} refreshKey={refreshKey}
             onRefresh={() => { setClearedAt(null); void refresh(); setRefreshKey((k) => k + 1); }}
-            onClear={() => setClearedAt(new Date().toISOString())}
+            onClear={async () => { try { await clearTraces(); setTraces([]); setClearedAt(null); } catch { setClearedAt(new Date().toISOString()); } }}
           />
         </section>
       </main>

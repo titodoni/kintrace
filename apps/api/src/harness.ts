@@ -10,11 +10,16 @@ export interface HarnessResult {
   role: Role;
   reply: string;
   traces: GovernanceTraceEvent[];
+  /** LLM that produced the final reply (live mode only). */
+  model?: string;
 }
 
 const MAX_TURNS = 4;
 const RETRY_DELAY_MS = 2000;
 const LLM_TIMEOUT_MS = 50_000;
+const DEFAULT_429_WAIT_MS = 15_000;
+const MAX_429_WAIT_MS = 35_000;
+const RETRY_BUFFER_MS = 1500;
 const DEMO_NOW = 'Day 4 (2026-12-04), morning shift';
 
 export class LlmTimeoutError extends Error {
@@ -31,8 +36,8 @@ export class PartialRunError extends Error {
 }
 
 export class RateLimitError extends Error {
-  constructor() {
-    super('The AI service is rate limited right now. Please wait a few seconds and try again.');
+  constructor(message = 'The AI service is rate limited right now. Please wait a few seconds and try again.') {
+    super(message);
   }
 }
 
@@ -108,35 +113,111 @@ async function runTool(role: Role, name: string, args: Record<string, any>, runI
 }
 
 const status = (e: unknown) => (e as { status?: number }).status;
+
+/**
+ * Gemini puts the wait time in error.details as a google.rpc.RetryInfo ({ retryDelay: "16s" }), not in a
+ * Retry-After header. The SDK exposes the JSON body as the error message. Falls back to 15 s.
+ */
+function retryInfo(e: unknown): { secs?: number; perDay: boolean } {
+  try {
+    const body = JSON.parse((e as Error).message) as { error?: { details?: any[] } };
+    const details = body.error?.details ?? [];
+    const secs = parseFloat(details.find((d) => d?.retryDelay)?.retryDelay);
+    const perDay = details.some((d) => d?.violations?.some((v: any) => /PerDay/i.test(v?.quotaId ?? '')));
+    return { secs: Number.isFinite(secs) ? secs : undefined, perDay };
+  } catch {
+    return { perDay: false };
+  }
+}
+
+/** A daily quota (or any wait longer than we can sit through) will not clear within one request, so do not retry. */
+export function isQuotaExhausted(e: unknown): boolean {
+  const { secs, perDay } = retryInfo(e);
+  return perDay || (secs !== undefined && secs * 1000 > MAX_429_WAIT_MS);
+}
+
+function quotaMessage(e: unknown): string {
+  const { secs } = retryInfo(e);
+  const when = secs ? ` Try again in about ${secs >= 3600 ? `${Math.round(secs / 3600)} h` : `${Math.ceil(secs / 60)} min`}.` : '';
+  return `The AI service's request quota is used up.${when}`;
+}
+
+export function retryDelayMs(e: unknown): number {
+  try {
+    const body = JSON.parse((e as Error).message) as { error?: { details?: { '@type'?: string; retryDelay?: string }[] } };
+    const info = body.error?.details?.find((d) => d['@type']?.endsWith('RetryInfo') || d.retryDelay);
+    const secs = info?.retryDelay ? parseFloat(info.retryDelay) : NaN; // "16s" or "16.5s"
+    if (Number.isFinite(secs) && secs >= 0) return Math.min(secs * 1000 + RETRY_BUFFER_MS, MAX_429_WAIT_MS);
+  } catch { /* not a JSON body */ }
+  return DEFAULT_429_WAIT_MS;
+}
 const isTimeout = (e: unknown) => e instanceof Error && (e.name === 'TimeoutError' || e.name === 'AbortError' || /aborted|timed? ?out/i.test(e.message));
 
+/** Models to try in order: GEMINI_MODEL, then GEMINI_FALLBACK_MODELS (comma separated). */
+function modelChain(): string[] {
+  const primary = process.env.GEMINI_MODEL ?? 'gemini-flash-latest';
+  const extra = (process.env.GEMINI_FALLBACK_MODELS ?? '').split(',').map((m) => m.trim()).filter(Boolean);
+  return [...new Set([primary, ...extra])];
+}
+
+/** Models whose daily quota is spent, with when to try them again. Avoids wasting a request on each call. */
+const exhaustedUntil = new Map<string, number>();
+
 async function generate(ai: GoogleGenAI, contents: Content[], role: Role) {
-  const req = () =>
-    ai.models.generateContent({
-      model: process.env.GEMINI_MODEL ?? 'gemini-flash-latest',
-      contents,
-      config: { systemInstruction: systemPrompt(role), tools: [{ functionDeclarations: tools }], abortSignal: AbortSignal.timeout(LLM_TIMEOUT_MS) },
-    });
-  const once = async () => {
+  let lastQuotaError: unknown;
+  let lastUnavailable: unknown;
+
+  for (const model of modelChain()) {
+    if ((exhaustedUntil.get(model) ?? 0) > Date.now()) continue;
+
+    const req = () =>
+      ai.models.generateContent({
+        model,
+        contents,
+        config: { systemInstruction: systemPrompt(role), tools: [{ functionDeclarations: tools }], abortSignal: AbortSignal.timeout(LLM_TIMEOUT_MS) },
+      });
+    const once = async () => {
+      try {
+        return await req();
+      } catch (e) {
+        if (isTimeout(e)) throw new LlmTimeoutError();
+        throw e;
+      }
+    };
+    const served = (res: Awaited<ReturnType<typeof req>>) => {
+      console.log(`[llm] served by ${model}`);
+      return { res, model };
+    };
+    const dailyQuota = (e: unknown) => {
+      console.warn(`[llm] ${model}: daily quota exhausted, trying next model`);
+      exhaustedUntil.set(model, Date.now() + (retryInfo(e).secs ?? 3600) * 1000);
+      lastQuotaError = e;
+    };
+
     try {
-      return await req();
+      return served(await once());
     } catch (e) {
-      if (isTimeout(e)) throw new LlmTimeoutError();
-      throw e;
-    }
-  };
-  try {
-    return await once();
-  } catch (e) {
-    if (status(e) !== 429 && status(e) !== 503) throw e; // timeouts are not retried
-    await new Promise((r) => setTimeout(r, RETRY_DELAY_MS));
-    try {
-      return await once();
-    } catch (e2) {
-      if (status(e2) === 429) throw new RateLimitError();
-      throw e2;
+      if (status(e) === 404) { // model retired or not available to this key: skip it for an hour
+        console.warn(`[llm] ${model}: not available, trying next model`);
+        exhaustedUntil.set(model, Date.now() + 3_600_000);
+        lastUnavailable = e;
+        continue;
+      }
+      if (status(e) !== 429 && status(e) !== 503) throw e; // timeouts are not retried
+      if (status(e) === 429 && isQuotaExhausted(e)) { dailyQuota(e); continue; } // retrying this model cannot help
+      await new Promise((r) => setTimeout(r, status(e) === 429 ? retryDelayMs(e) : RETRY_DELAY_MS));
+      try {
+        return served(await once());
+      } catch (e2) {
+        if (status(e2) === 429 && isQuotaExhausted(e2)) { dailyQuota(e2); continue; }
+        if (status(e2) === 429) throw new RateLimitError();
+        throw e2;
+      }
     }
   }
+  // Every model in the chain was skipped.
+  if (!lastQuotaError && lastUnavailable) throw lastUnavailable;
+  throw new RateLimitError(lastQuotaError ? quotaMessage(lastQuotaError) : "The AI service's request quota is used up. Please try again later.");
 }
 
 export async function runHarness(role: Role, message: string): Promise<HarnessResult> {
@@ -147,17 +228,18 @@ export async function runHarness(role: Role, message: string): Promise<HarnessRe
   const runId = randomUUID();
   const traces: GovernanceTraceEvent[] = [];
   const contents: Content[] = [{ role: 'user', parts: [{ text: message }] }];
+  let model: string | undefined;
 
   for (let turn = 0; turn < MAX_TURNS; turn++) {
     let res;
     try {
-      res = await generate(ai, contents, role);
+      ({ res, model } = await generate(ai, contents, role));
     } catch (e) {
       const kind = e instanceof RateLimitError ? 'rate_limit' : e instanceof LlmTimeoutError ? 'timeout' : 'error';
       throw new PartialRunError(kind, e instanceof Error ? e.message : 'AI call failed', runId, traces);
     }
     const calls = res.functionCalls ?? [];
-    if (!calls.length) return { runId, role, reply: res.text ?? '', traces };
+    if (!calls.length) return { runId, role, reply: res.text ?? '', traces, model };
 
     const modelContent = res.candidates?.[0]?.content;
     if (modelContent) contents.push(modelContent);
@@ -168,5 +250,5 @@ export async function runHarness(role: Role, message: string): Promise<HarnessRe
     }
     contents.push({ role: 'user', parts });
   }
-  return { runId, role, reply: 'I could not finish within the allowed number of steps. Please rephrase.', traces };
+  return { runId, role, reply: 'I could not finish within the allowed number of steps. Please rephrase.', traces, model };
 }

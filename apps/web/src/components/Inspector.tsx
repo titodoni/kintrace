@@ -6,7 +6,7 @@ import TraceCard from './TraceCard';
 type Filter = 'all' | 'role' | 'blocked';
 
 export default function Inspector({ traces, role, onRefresh, onClear, refreshKey }: {
-  traces: GovernanceTraceEvent[]; role: Role; onRefresh: () => void; onClear: () => void; refreshKey: number;
+  traces: GovernanceTraceEvent[]; role: Role; onRefresh: () => void; onClear: () => void | Promise<void>; refreshKey: number;
 }) {
   const [tab, setTab] = useState<'audit' | 'meko'>('audit');
   const [filter, setFilter] = useState<Filter>('all');
@@ -18,7 +18,7 @@ export default function Inspector({ traces, role, onRefresh, onClear, refreshKey
       <div className="flex items-center gap-2 border-b border-slate-200 px-4 py-2">
         <h2 className="mr-auto text-base font-bold text-slate-900">Governance &amp; Meko Trace Inspector</h2>
         <button onClick={onRefresh} className="rounded-md border border-slate-300 px-2.5 py-1 text-xs font-semibold hover:bg-slate-100">Refresh</button>
-        <button onClick={onClear} className="rounded-md border border-slate-300 px-2.5 py-1 text-xs font-semibold hover:bg-slate-100">Clear view</button>
+        <button onClick={onClear} className="rounded-md border border-slate-300 px-2.5 py-1 text-xs font-semibold hover:bg-slate-100">Clear</button>
       </div>
       <div className="flex gap-1 border-b border-slate-200 px-4 pt-2">
         {([['audit', `Live Audit Trail (${traces.length})`], ['meko', 'Meko Query Log']] as const).map(([k, label]) => (

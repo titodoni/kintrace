@@ -5,6 +5,9 @@
 import type { GovernanceTraceEvent, Role } from '@kintrace/shared';
 
 const BASE = process.env.API_URL ?? 'http://localhost:3001';
+// --only=TC-04,TC-05 runs a subset. In live mode cases are spaced out to stay under Gemini's free-tier RPM limit.
+const ONLY = process.argv.find((a) => a.startsWith('--only='))?.slice(7).split(',').map((s) => s.trim().toUpperCase());
+const LIVE_GAP_MS = Number(process.env.LIVE_GAP_MS ?? 12_000);
 
 interface ChatResult { runId: string; role: Role; reply: string; traces: GovernanceTraceEvent[]; mockMode: boolean }
 
@@ -95,7 +98,13 @@ async function main() {
   ];
 
   let failed = 0;
+  let ran = 0;
   for (const c of cases) {
+    if (ONLY && !ONLY.includes(c.id)) continue;
+    if (!mock && ran++ > 0) {
+      console.log(`  (waiting ${LIVE_GAP_MS / 1000}s to respect the Gemini rate limit)`);
+      await new Promise((r) => setTimeout(r, LIVE_GAP_MS));
+    }
     process.stdout.write(`${c.id} ${c.title}\n`);
     try {
       const r = await chat(c.role, c.message);
@@ -115,12 +124,14 @@ async function main() {
   console.log('\nAudit feed (/api/traces)');
   await fetch(`${BASE}/api/traces/meko?role=clinical`); // Meko query log view must not add ALLOWED events to the feed
   const all = ((await fetch(`${BASE}/api/traces`).then((r) => r.json())) as { traces: GovernanceTraceEvent[] }).traces;
-  const billing = ((await fetch(`${BASE}/api/traces?role=billing`).then((r) => r.json())) as { traces: GovernanceTraceEvent[] }).traces;
+  // Filter check works for whichever role actually has events (a live model may refuse before calling a tool).
+  const probeRole = all[0]?.role ?? 'billing';
+  const billing = ((await fetch(`${BASE}/api/traces?role=${probeRole}`).then((r) => r.json())) as { traces: GovernanceTraceEvent[] }).traces;
   const newestFirst = all.every((t, i) => i === 0 || all[i - 1]!.timestamp >= t.timestamp);
   const auditChecks: Check[] = [
     ['contains BLOCKED and ALLOWED events', all.some((t) => t.decision === 'BLOCKED') && all.some((t) => t.decision === 'ALLOWED')],
     ['newest first', newestFirst],
-    ['?role=billing filter only returns billing', billing.length > 0 && billing.every((t) => t.role === 'billing')],
+    [`?role=${probeRole} filter only returns that role`, billing.length > 0 && billing.every((t) => t.role === probeRole)],
     ['buffer capped at 100', all.length <= 100],
     ['query-log views add no ALLOWED selflearning_query_log events', !all.some((t) => t.tool === 'selflearning_query_log' && t.decision === 'ALLOWED')],
   ];
