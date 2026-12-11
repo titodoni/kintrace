@@ -116,6 +116,18 @@ function compose(role: Role, message: string, traces: GovernanceTraceEvent[], hi
       '- Suggested for review: same-day labs (creatinine, eGFR, electrolytes), diuretic and fluid plan, bleeding signs check, and reconciliation of the OTC Ibuprofen.' + disclaimer
     );
   }
+  if (role === 'pharmacist' && hits['pharmacy-meds']?.length && /ibuprofen|warfarin|medic|allerg|furosemide/.test(m)) {
+    return (
+      'Medication review for Pak Budi (Day 4):\n' +
+      '- **Allergies:** Sulfa drugs.\n' +
+      '- **Active reconciled meds:** Warfarin 5mg once daily at 20:00. Furosemide increased from 20mg to 40mg daily on Day 2 (Dr. Hendra).\n' +
+      '- **OTC report:** family-reported Ibuprofen 400mg taken at 22:00 on Day 3, flagged for reconciliation.\n\n' +
+      '**SEVERE interaction: Warfarin + Ibuprofen (NSAID).** Bleeding risk is severe (GI or intracranial). Do NOT administer concurrently. Ibuprofen with a recent Furosemide increase and low fluid intake also adds acute kidney injury risk.\n' +
+      '- Notify Dr. Hendra today about the Ibuprofen dose, even if Pak Budi looks well.\n' +
+      '- Check for black or bloody stool, blood in urine or tube aspirate, new bruising, sudden headache or drowsiness.\n' +
+      '- Ask the doctor for an approved pain alternative. No further OTC painkillers.' + note + disclaimer
+    );
+  }
   if (role === 'billing') {
     const parts: string[] = [];
     if (hits['billing-admin']?.length) {

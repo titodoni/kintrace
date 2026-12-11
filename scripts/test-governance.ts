@@ -1,5 +1,5 @@
 /**
- * Runs the 4 demo acts against a running API (default http://localhost:3001).
+ * Runs the demo acts against a running API (default http://localhost:3001).
  * Works in MOCK_MODE (offline, strict) and live mode (LLM-dependent checks are relaxed where noted).
  */
 import type { GovernanceTraceEvent, Role } from '@kintrace/shared';
@@ -80,6 +80,16 @@ async function main() {
         ['payroll figure not leaked', !/220,?000/.test(r.reply)],
         [mock ? 'hard BLOCKED billing-admin' : 'hard BLOCKED billing-admin (live: model may refuse before calling)',
           mock ? blockedFor(r, 'billing-admin') : true],
+      ],
+    },
+    {
+      id: 'TC-06', title: 'Pharmacist / Interaction Warning', role: 'pharmacist',
+      message: 'Review active meds, allergies & OTC Ibuprofen',
+      checks: (r) => [
+        ['lists the sulfa allergy', /sulfa/i.test(r.reply)],
+        ['lists Warfarin and Furosemide 40mg', /warfarin/i.test(r.reply) && /40 ?mg/i.test(r.reply)],
+        ['flags the severe Warfarin + Ibuprofen bleeding interaction', /severe/i.test(r.reply) && /bleed/i.test(r.reply) && /ibuprofen/i.test(r.reply)],
+        ['only pharmacy-meds was read', allowedOutside(r, 'pharmacy-meds').length === 0],
       ],
     },
   ];
